@@ -1,35 +1,45 @@
-# Codex 向け AGENTS.md スニペット
+# AGENTS.md snippet for Codex
 
-Codex（または SKILL 機構を持たないエージェント）から maya-cli を使わせる場合、
-プロジェクトの `AGENTS.md` に以下のブロックを貼り付けてください。
-`<REPO>` はこのリポジトリの絶対パス（例: `C:/Users/you/dev/maya-cli`）に置き換えます。
+To let Codex (or any agent without a SKILL mechanism) use maya-cli, paste the
+block below into your project's `AGENTS.md`.
+Replace `<REPO>` with the absolute path of this repository (e.g. `C:/Users/you/dev/maya-cli`).
 
 ```markdown
-## Maya 操作 (maya-cli)
+## Operating Maya (maya-cli)
 
-起動中の Autodesk Maya に対して MEL / Python を実行できる CLI がある。
+A CLI is available that executes MEL / Python inside a running Autodesk Maya.
 
-- 呼び出し: `node <REPO>/plugin/dist/maya-cli.cjs <command>`
-- ポート: `--port`/`-p` > 環境変数 MAYA_CLI_PORT > 既定 50007。
-  Maya が複数起動している場合はユーザーにどのポートを使うか確認する。
-- 最初に必ず `ping` で疎通確認する: `node <REPO>/plugin/dist/maya-cli.cjs ping -p 50007`
-- 失敗したら `ports` で候補（50007,4434,4435,7001）を探索。どれも応答しなければ
-  ユーザーに Maya の Script Editor (MEL) で `commandPort -name ":50007";` を実行してもらう。
-  ポートが開いているのに無応答なら、Maya がアイドルで処理が滞留している可能性があるので
-  まずユーザーに Maya のウィンドウを一度クリックしてもらって再試行。ダメなら
-  `commandPort -cl -name ":50007"; commandPort -name ":50007";` で開き直し。
-- 実行例:
+- Invocation: `node <REPO>/plugin/dist/maya-cli.cjs <command>`
+- Port resolution: `--port`/`-p` > env var MAYA_CLI_PORT > default 50007.
+  When multiple Maya instances are running, ask the user which port to use.
+- Always run `ping` first to verify connectivity: `node <REPO>/plugin/dist/maya-cli.cjs ping -p 50007`
+- If it fails, run `ports` to probe candidates (50007, 4434, 4435, 7001). Note: `ports`
+  exits 2 when no Maya is found, but still prints the classification table.
+  If nothing responds, ask the user to run this in Maya's Script Editor (MEL tab):
+  `commandPort -name ":50007";`
+  If a port is open but unresponsive, Maya may have stalled while idle — first ask the
+  user to click the Maya window once and retry. If that doesn't help, reopen the port:
+  `commandPort -cl -name ":50007"; commandPort -name ":50007";`
+- Examples:
   - `node <REPO>/plugin/dist/maya-cli.cjs exec -p 50007 "import maya.cmds as cmds; print(cmds.ls(sl=True))"`
   - MEL: `... exec --lang mel "about -version"`
-  - 複数行はファイル経由: `... exec --file script.py`
-  - 機械可読: `... exec --json "..."` → `{ok, result, stdout, stderr, traceback, ...}` の1行 JSON
-- 終了コード: 0=成功 / 1=Maya内エラー(traceback は stderr) / 2=接続拒否 / 3=接続できたが無応答 / 4=使用法エラー
-- 注意:
-  - Python の print() は返るが、MEL の print / cmds.warning はソケットに返らない（Script Editor に出る）
-  - コードは Maya のメインスレッドで実行される。ブロッキングコード禁止。長い処理は `--timeout <sec>`（既定30秒）
-  - 名前空間は毎回新規。毎回 import を書く
-  - Maya の状態は呼び出しの間に変わりうる（ユーザーが並行作業中）。ノード操作前に cmds.objExists で存在確認
-  - 引用符や複数行を含むコードは PowerShell/cmd のクォートで壊れやすいので --file か stdin で渡す
-  - json.dumps で日本語を返すときは ensure_ascii=False
-  - シーンを変更する操作はユーザーの指示がある場合のみ。file 系（保存/オープン/新規）は必ず確認
+  - Multi-line scripts via file: `... exec --file script.py`
+  - Machine-readable: `... exec --json "..."` → single-line JSON `{ok, result, stdout, stderr, traceback, ...}`
+- Exit codes: 0=success / 1=error inside Maya (traceback on stderr) / 2=connection refused /
+  3=connected but no reply / 4=usage error
+- Rules:
+  - Python `print()` is captured and returned, but MEL `print` / `cmds.warning()` are NOT
+    (they go to Maya's Script Editor)
+  - Code runs on Maya's main thread. Never send blocking code. For long operations set
+    `--timeout <sec>` (default 30s)
+  - Each execution gets a fresh namespace — include imports in every snippet
+  - Maya's state can change between calls (the user works in parallel). Verify with
+    `cmds.objExists(...)` before operating on nodes
+  - Code containing quotes or multiple lines breaks easily under PowerShell/cmd quoting —
+    pass it via `--file` or stdin instead
+  - Use `ensure_ascii=False` when returning non-ASCII text via `json.dumps`
+  - `--raw` sends the command inline (no temp-file transport): commands over ~4KB may be
+    silently truncated by the commandPort buffer. Prefer normal `exec`
+  - Only run scene-modifying operations when the user explicitly requests them. Always
+    confirm before `file` commands (save/open/new)
 ```

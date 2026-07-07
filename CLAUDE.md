@@ -6,9 +6,12 @@ A CLI that connects to Autodesk Maya's commandPort over TCP, executes MEL / Pyth
 
 ```bash
 npm run typecheck   # tsc --noEmit
-npm test            # tsc -p tsconfig.test.json → node --test (fake commandPort server, no Maya required)
+npm test            # tsc -p tsconfig.test.json && node --test (fake commandPort server, no Maya required)
 npm run build       # esbuild → plugin/dist/maya-cli.cjs (single-file bundle)
+npm run verify      # typecheck + build + test — run before committing
 ```
+
+`.npmrc` sets `ignore-scripts=true` (supply-chain hardening), which also disables this project's own npm lifecycle hooks (`pre*`/`post*`/`prepublishOnly`). Never rely on hooks — put every step directly in the script body, as `test` does.
 
 **`plugin/dist/maya-cli.cjs` is a committed artifact** (required so marketplace installs work without npm install). Always run `npm run build` and commit the bundle alongside any `src/` changes.
 

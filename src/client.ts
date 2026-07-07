@@ -1,5 +1,6 @@
 import * as net from "node:net";
 import {
+  EXIT,
   MayaCliError,
   connectionRefusedError,
   connectionResetError,
@@ -19,6 +20,15 @@ export interface RequestOptions {
    * immediately.
    */
   isComplete: (text: string) => boolean;
+  /**
+   * Guard for the early "settle" path. A NUL-terminated message without the
+   * sentinel normally resolves after SETTLE_MS — but a warning/echo message
+   * can arrive mid-execution, long before the real reply. When provided, the
+   * settle timer only arms while this returns true (e.g. the buffer contains
+   * a known error marker). Otherwise the request waits for isComplete or the
+   * reply timeout. Omit to settle on any NUL (raw mode).
+   */
+  shouldSettle?: (text: string) => boolean;
 }
 
 export interface RequestResult {
@@ -65,7 +75,7 @@ export function request(command: string, opts: RequestOptions): Promise<RequestR
       fail(
         new MayaCliError(
           `Timed out connecting to ${opts.host}:${opts.port} after ${opts.connectTimeoutMs}ms.`,
-          2,
+          EXIT.CONN_REFUSED,
         ),
       );
     });
@@ -76,7 +86,7 @@ export function request(command: string, opts: RequestOptions): Promise<RequestR
       } else if (err.code === "ECONNRESET" || err.code === "EPIPE") {
         fail(connectionResetError(opts.host, opts.port));
       } else {
-        fail(new MayaCliError(`Socket error: ${err.message}`, 3));
+        fail(new MayaCliError(`Socket error: ${err.message}`, EXIT.NO_REPLY));
       }
     });
 
@@ -86,7 +96,7 @@ export function request(command: string, opts: RequestOptions): Promise<RequestR
         succeed();
         return;
       }
-      if (buffered.includes("\0")) {
+      if (buffered.includes("\0") && (opts.shouldSettle?.(buffered) ?? true)) {
         // Got at least one complete Maya message but not the sentinel —
         // probably an error reply. Give trailing chunks a moment to arrive.
         if (settleTimer) clearTimeout(settleTimer);

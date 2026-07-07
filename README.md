@@ -93,6 +93,8 @@ Port resolution order: `--port` > env var `MAYA_CLI_PORT` > default `50007`.
 | 3 | Connected but no reply (stale listener / `-noreturn` port / Maya busy) |
 | 4 | Usage error |
 
+`ports` exits 2 when none of the candidate ports is a Maya commandPort (the classification table is still printed).
+
 ## How It Works
 
 - User code is written to a temp file (UTF-8 JSON) and only a small, fixed-length bootstrap is sent to Maya. This avoids the commandPort `-bufferSize` limit (default 4096 bytes — exceeding it causes **silent truncation**, not rejection).

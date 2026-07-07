@@ -16,7 +16,7 @@
  */
 
 export const SENTINEL = "MAYACLI1";
-const SENTINEL_RE = /MAYACLI1:([A-Za-z0-9+/=]+)/;
+const SENTINEL_RE = /MAYACLI1:([A-Za-z0-9+/=]+)/g;
 
 export type Lang = "mel" | "python";
 
@@ -77,13 +77,18 @@ try:
                     _env["result"] = repr(_r)
             else:
                 exec(compile(_payload["code"], "<maya-cli>", "exec"), _ns)
-except Exception:
+except BaseException:
+    # BaseException, not Exception: user code calling sys.exit() must still
+    # produce an envelope instead of surfacing as a no-reply/MEL error.
     _env["ok"] = False
     _env["traceback"] = _tb.format_exc()
 finally:
     _env["stdout"] = _out.getvalue()
     _env["stderr"] = _err.getvalue()
-    for _k in ("stdout", "stderr"):
+    if isinstance(_env["result"], str) and len(_env["result"]) > ${OUTPUT_LIMIT}:
+        _env["result"] = _env["result"][:${OUTPUT_LIMIT}]
+        _env["truncated"] = True
+    for _k in ("stdout", "stderr", "traceback"):
         if len(_env[_k]) > ${OUTPUT_LIMIT}:
             _env[_k] = _env[_k][:${OUTPUT_LIMIT}]
             _env["truncated"] = True
@@ -108,7 +113,7 @@ try:
         "scene": _cmds.file(q=True, sceneName=True) or "",
         "pid": _os.getpid(),
     }
-except Exception:
+except BaseException:
     import traceback as _tb
     _env["ok"] = False
     _env["traceback"] = _tb.format_exc()
@@ -123,13 +128,25 @@ export function buildPingCommand(): string {
   return melWrap(PING_BOOTSTRAP);
 }
 
-/** Scan accumulated reply text for the sentinel envelope. */
+/**
+ * Scan accumulated reply text for the sentinel envelope. Tries every match:
+ * sentinel-looking noise earlier in the stream must not mask the real one.
+ */
 export function scanReply(text: string): Envelope | null {
-  const m = SENTINEL_RE.exec(text);
-  if (!m || !m[1]) return null;
+  SENTINEL_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = SENTINEL_RE.exec(text)) !== null) {
+    if (!m[1]) continue;
+    const env = decodeEnvelope(m[1]);
+    if (env) return env;
+  }
+  return null;
+}
+
+function decodeEnvelope(b64: string): Envelope | null {
   let decoded: string;
   try {
-    decoded = Buffer.from(m[1], "base64").toString("utf-8");
+    decoded = Buffer.from(b64, "base64").toString("utf-8");
   } catch {
     return null;
   }
@@ -147,6 +164,21 @@ export function scanReply(text: string): Envelope | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Strict error-marker check for sentinel-less reply text. Unlike
+ * classifyErrorReply (which treats any non-empty reply as an error once the
+ * deadline logic has given up), this matches only known Maya error shapes —
+ * safe to use while data is still arriving.
+ */
+export function isErrorReplyText(text: string): boolean {
+  const cleaned = text.replace(/\0/g, "");
+  return (
+    /\/\/\s*Error/i.test(cleaned) ||
+    /Traceback \(most recent call last\)/.test(cleaned) ||
+    /NameError: name ['"]python['"]/.test(cleaned)
+  );
 }
 
 export interface ErrorReplyClassification {

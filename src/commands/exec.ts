@@ -7,6 +7,7 @@ import { EXIT, MayaCliError } from "../errors";
 import {
   buildExecCommand,
   classifyErrorReply,
+  isErrorReplyText,
   scanReply,
   type ExecPayload,
   type Lang,
@@ -38,6 +39,18 @@ export async function runExec(opts: ExecOptions): Promise<number> {
   const payload: ExecPayload = { code: opts.code, lang: opts.lang };
   fs.writeFileSync(tempPath, JSON.stringify(payload), { encoding: "utf-8" });
 
+  // Ctrl+C during a long/infinite wait would skip the `finally` below.
+  const onSignal = () => {
+    try {
+      fs.unlinkSync(tempPath);
+    } catch {
+      /* best effort */
+    }
+    process.exit(130);
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
+
   try {
     const command = buildExecCommand(tempPath);
     const { text, elapsedMs } = await request(command, {
@@ -46,6 +59,7 @@ export async function runExec(opts: ExecOptions): Promise<number> {
       connectTimeoutMs: CONNECT_TIMEOUT_MS,
       replyTimeoutMs: opts.timeoutMs,
       isComplete: (t) => scanReply(t) !== null,
+      shouldSettle: isErrorReplyText,
     });
 
     const env = scanReply(text);
@@ -65,6 +79,8 @@ export async function runExec(opts: ExecOptions): Promise<number> {
     if (cls.hint) process.stderr.write(cls.hint + "\n");
     return EXIT.EXEC_ERROR;
   } finally {
+    process.removeListener("SIGINT", onSignal);
+    process.removeListener("SIGTERM", onSignal);
     // Maya deletes the file in its bootstrap `finally`; this covers the cases
     // where Maya never ran it (timeout, dead listener, connect failure).
     try {
@@ -75,7 +91,20 @@ export async function runExec(opts: ExecOptions): Promise<number> {
   }
 }
 
+/** Default commandPort -bufferSize; larger inline commands are silently truncated. */
+const COMMAND_PORT_BUFFER_SIZE = 4096;
+
 async function runRaw(opts: ExecOptions): Promise<number> {
+  // Raw mode is the escape hatch that bypasses the temp-file transport, so it
+  // inherits the commandPort truncation hazard — warn instead of failing.
+  const commandBytes = Buffer.byteLength(opts.code, "utf-8") + 1; // +1 for "\n"
+  if (commandBytes > COMMAND_PORT_BUFFER_SIZE) {
+    process.stderr.write(
+      `Warning: --raw sends the command inline; ${commandBytes} bytes exceeds the default ` +
+        `commandPort -bufferSize (${COMMAND_PORT_BUFFER_SIZE}) and Maya may silently truncate it. ` +
+        "Drop --raw to send via temp file.\n",
+    );
+  }
   const { text } = await request(opts.code, {
     host: opts.host,
     port: opts.port,
@@ -83,9 +112,10 @@ async function runRaw(opts: ExecOptions): Promise<number> {
     replyTimeoutMs: opts.timeoutMs,
     isComplete: () => false, // rely on NUL + settle / timeout
   });
-  process.stdout.write(text.replace(/\0/g, ""));
-  if (!text.endsWith("\n")) process.stdout.write("\n");
-  return EXIT.OK;
+  const cleaned = text.replace(/\0/g, "");
+  process.stdout.write(cleaned);
+  if (!cleaned.endsWith("\n")) process.stdout.write("\n");
+  return isErrorReplyText(text) ? EXIT.EXEC_ERROR : EXIT.OK;
 }
 
 export function readCodeSource(positional: string | undefined, file: string | undefined): string {
@@ -93,7 +123,14 @@ export function readCodeSource(positional: string | undefined, file: string | un
     throw new MayaCliError("Pass code inline or via --file, not both.", EXIT.USAGE);
   }
   if (file !== undefined) {
-    return fs.readFileSync(file, { encoding: "utf-8" });
+    try {
+      return fs.readFileSync(file, { encoding: "utf-8" });
+    } catch (err) {
+      throw new MayaCliError(
+        `Cannot read --file ${file}: ${(err as NodeJS.ErrnoException).message}`,
+        EXIT.USAGE,
+      );
+    }
   }
   if (positional === "-" || (positional === undefined && !process.stdin.isTTY)) {
     const data = fs.readFileSync(0, { encoding: "utf-8" }); // fd 0 = stdin

@@ -114,7 +114,7 @@ function request(command, opts) {
       fail(
         new MayaCliError(
           `Timed out connecting to ${opts.host}:${opts.port} after ${opts.connectTimeoutMs}ms.`,
-          2
+          EXIT.CONN_REFUSED
         )
       );
     });
@@ -124,7 +124,7 @@ function request(command, opts) {
       } else if (err.code === "ECONNRESET" || err.code === "EPIPE") {
         fail(connectionResetError(opts.host, opts.port));
       } else {
-        fail(new MayaCliError(`Socket error: ${err.message}`, 3));
+        fail(new MayaCliError(`Socket error: ${err.message}`, EXIT.NO_REPLY));
       }
     });
     socket.on("data", (chunk) => {
@@ -133,7 +133,7 @@ function request(command, opts) {
         succeed();
         return;
       }
-      if (buffered.includes("\0")) {
+      if (buffered.includes("\0") && (opts.shouldSettle?.(buffered) ?? true)) {
         if (settleTimer) clearTimeout(settleTimer);
         settleTimer = setTimeout(succeed, SETTLE_MS);
       }
@@ -164,7 +164,7 @@ function request(command, opts) {
 
 // src/protocol.ts
 var SENTINEL = "MAYACLI1";
-var SENTINEL_RE = /MAYACLI1:([A-Za-z0-9+/=]+)/;
+var SENTINEL_RE = /MAYACLI1:([A-Za-z0-9+/=]+)/g;
 var OUTPUT_LIMIT = 1048576;
 function melWrap(pythonSource) {
   const b64 = Buffer.from(pythonSource, "utf-8").toString("base64");
@@ -198,13 +198,18 @@ try:
                     _env["result"] = repr(_r)
             else:
                 exec(compile(_payload["code"], "<maya-cli>", "exec"), _ns)
-except Exception:
+except BaseException:
+    # BaseException, not Exception: user code calling sys.exit() must still
+    # produce an envelope instead of surfacing as a no-reply/MEL error.
     _env["ok"] = False
     _env["traceback"] = _tb.format_exc()
 finally:
     _env["stdout"] = _out.getvalue()
     _env["stderr"] = _err.getvalue()
-    for _k in ("stdout", "stderr"):
+    if isinstance(_env["result"], str) and len(_env["result"]) > ${OUTPUT_LIMIT}:
+        _env["result"] = _env["result"][:${OUTPUT_LIMIT}]
+        _env["truncated"] = True
+    for _k in ("stdout", "stderr", "traceback"):
         if len(_env[_k]) > ${OUTPUT_LIMIT}:
             _env[_k] = _env[_k][:${OUTPUT_LIMIT}]
             _env["truncated"] = True
@@ -228,7 +233,7 @@ try:
         "scene": _cmds.file(q=True, sceneName=True) or "",
         "pid": _os.getpid(),
     }
-except Exception:
+except BaseException:
     import traceback as _tb
     _env["ok"] = False
     _env["traceback"] = _tb.format_exc()
@@ -241,11 +246,19 @@ function buildPingCommand() {
   return melWrap(PING_BOOTSTRAP);
 }
 function scanReply(text) {
-  const m = SENTINEL_RE.exec(text);
-  if (!m || !m[1]) return null;
+  SENTINEL_RE.lastIndex = 0;
+  let m;
+  while ((m = SENTINEL_RE.exec(text)) !== null) {
+    if (!m[1]) continue;
+    const env = decodeEnvelope(m[1]);
+    if (env) return env;
+  }
+  return null;
+}
+function decodeEnvelope(b64) {
   let decoded;
   try {
-    decoded = Buffer.from(m[1], "base64").toString("utf-8");
+    decoded = Buffer.from(b64, "base64").toString("utf-8");
   } catch {
     return null;
   }
@@ -263,6 +276,10 @@ function scanReply(text) {
   } catch {
     return null;
   }
+}
+function isErrorReplyText(text) {
+  const cleaned = text.replace(/\0/g, "");
+  return /\/\/\s*Error/i.test(cleaned) || /Traceback \(most recent call last\)/.test(cleaned) || /NameError: name ['"]python['"]/.test(cleaned);
 }
 function classifyErrorReply(text) {
   const cleaned = text.replace(/\0/g, "");
@@ -328,6 +345,15 @@ async function runExec(opts) {
   );
   const payload = { code: opts.code, lang: opts.lang };
   fs.writeFileSync(tempPath, JSON.stringify(payload), { encoding: "utf-8" });
+  const onSignal = () => {
+    try {
+      fs.unlinkSync(tempPath);
+    } catch {
+    }
+    process.exit(130);
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
   try {
     const command = buildExecCommand(tempPath);
     const { text, elapsedMs } = await request(command, {
@@ -335,7 +361,8 @@ async function runExec(opts) {
       port: opts.port,
       connectTimeoutMs: CONNECT_TIMEOUT_MS,
       replyTimeoutMs: opts.timeoutMs,
-      isComplete: (t) => scanReply(t) !== null
+      isComplete: (t) => scanReply(t) !== null,
+      shouldSettle: isErrorReplyText
     });
     const env = scanReply(text);
     if (env) {
@@ -352,13 +379,23 @@ async function runExec(opts) {
     if (cls.hint) process.stderr.write(cls.hint + "\n");
     return EXIT.EXEC_ERROR;
   } finally {
+    process.removeListener("SIGINT", onSignal);
+    process.removeListener("SIGTERM", onSignal);
     try {
       fs.unlinkSync(tempPath);
     } catch {
     }
   }
 }
+var COMMAND_PORT_BUFFER_SIZE = 4096;
 async function runRaw(opts) {
+  const commandBytes = Buffer.byteLength(opts.code, "utf-8") + 1;
+  if (commandBytes > COMMAND_PORT_BUFFER_SIZE) {
+    process.stderr.write(
+      `Warning: --raw sends the command inline; ${commandBytes} bytes exceeds the default commandPort -bufferSize (${COMMAND_PORT_BUFFER_SIZE}) and Maya may silently truncate it. Drop --raw to send via temp file.
+`
+    );
+  }
   const { text } = await request(opts.code, {
     host: opts.host,
     port: opts.port,
@@ -367,16 +404,24 @@ async function runRaw(opts) {
     isComplete: () => false
     // rely on NUL + settle / timeout
   });
-  process.stdout.write(text.replace(/\0/g, ""));
-  if (!text.endsWith("\n")) process.stdout.write("\n");
-  return EXIT.OK;
+  const cleaned = text.replace(/\0/g, "");
+  process.stdout.write(cleaned);
+  if (!cleaned.endsWith("\n")) process.stdout.write("\n");
+  return isErrorReplyText(text) ? EXIT.EXEC_ERROR : EXIT.OK;
 }
 function readCodeSource(positional, file) {
   if (file !== void 0 && positional !== void 0) {
     throw new MayaCliError("Pass code inline or via --file, not both.", EXIT.USAGE);
   }
   if (file !== void 0) {
-    return fs.readFileSync(file, { encoding: "utf-8" });
+    try {
+      return fs.readFileSync(file, { encoding: "utf-8" });
+    } catch (err) {
+      throw new MayaCliError(
+        `Cannot read --file ${file}: ${err.message}`,
+        EXIT.USAGE
+      );
+    }
   }
   if (positional === "-" || positional === void 0 && !process.stdin.isTTY) {
     const data = fs.readFileSync(0, { encoding: "utf-8" });
@@ -405,7 +450,8 @@ async function runPing(opts) {
     port: opts.port,
     connectTimeoutMs: CONNECT_TIMEOUT_MS2,
     replyTimeoutMs: opts.timeoutMs,
-    isComplete: (t) => scanReply(t) !== null
+    isComplete: (t) => scanReply(t) !== null,
+    shouldSettle: isErrorReplyText
   });
   const env = scanReply(text);
   if (!env || !env.ok || typeof env.result !== "object" || env.result === null) {
@@ -441,7 +487,8 @@ async function probe(host, port, timeoutMs) {
       port,
       connectTimeoutMs: CONNECT_TIMEOUT_MS3,
       replyTimeoutMs: timeoutMs,
-      isComplete: (t) => scanReply(t) !== null
+      isComplete: (t) => scanReply(t) !== null,
+      shouldSettle: isErrorReplyText
     }));
   } catch (err) {
     if (err instanceof MayaCliError) {
@@ -498,8 +545,10 @@ async function runPorts(opts) {
   return results.some((r) => r.status === "maya") ? EXIT.OK : EXIT.CONN_REFUSED;
 }
 
-// src/index.ts
+// src/version.ts
 var VERSION = "0.1.0";
+
+// src/index.ts
 var DEFAULT_PORT = 50007;
 var DEFAULT_PORT_CANDIDATES = [50007, 4434, 4435, 7001];
 var USAGE = `maya-cli \u2014 execute MEL/Python in a running Autodesk Maya via commandPort
@@ -553,7 +602,8 @@ function resolveTimeoutMs(flag, defaultSec) {
   if (!Number.isFinite(sec) || sec < 0) {
     throw new MayaCliError(`Invalid timeout: ${flag}`, EXIT.USAGE);
   }
-  return Math.round(sec * 1e3);
+  const ms = Math.round(sec * 1e3);
+  return sec > 0 && ms === 0 ? 1 : ms;
 }
 var COMMON_OPTIONS = {
   port: { type: "string", short: "p" },
@@ -658,6 +708,6 @@ main().then((code) => {
   } else {
     process.stderr.write(`maya-cli: unexpected error: ${err.stack ?? err}
 `);
-    process.exitCode = EXIT.USAGE;
+    process.exitCode = EXIT.EXEC_ERROR;
   }
 });

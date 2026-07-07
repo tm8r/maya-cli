@@ -1,6 +1,6 @@
 import { request } from "../client";
 import { EXIT } from "../errors";
-import { buildPingCommand, classifyErrorReply, scanReply } from "../protocol";
+import { buildPingCommand, classifyErrorReply, isErrorReplyText, scanReply } from "../protocol";
 
 export interface PingOptions {
   host: string;
@@ -31,6 +31,7 @@ export async function runPing(opts: PingOptions): Promise<number> {
     connectTimeoutMs: CONNECT_TIMEOUT_MS,
     replyTimeoutMs: opts.timeoutMs,
     isComplete: (t) => scanReply(t) !== null,
+    shouldSettle: isErrorReplyText,
   });
 
   const env = scanReply(text);

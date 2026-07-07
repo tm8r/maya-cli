@@ -1,6 +1,6 @@
 import { request } from "../client";
 import { EXIT, MayaCliError } from "../errors";
-import { buildPingCommand, scanReply } from "../protocol";
+import { buildPingCommand, isErrorReplyText, scanReply } from "../protocol";
 import { describeMaya, type PingInfo } from "./ping";
 
 export interface PortsOptions {
@@ -19,7 +19,7 @@ export type PortStatus =
 
 const CONNECT_TIMEOUT_MS = 1000;
 
-async function probe(host: string, port: number, timeoutMs: number): Promise<PortStatus> {
+export async function probe(host: string, port: number, timeoutMs: number): Promise<PortStatus> {
   let text: string;
   try {
     ({ text } = await request(buildPingCommand(), {
@@ -28,6 +28,7 @@ async function probe(host: string, port: number, timeoutMs: number): Promise<Por
       connectTimeoutMs: CONNECT_TIMEOUT_MS,
       replyTimeoutMs: timeoutMs,
       isComplete: (t) => scanReply(t) !== null,
+      shouldSettle: isErrorReplyText,
     }));
   } catch (err) {
     if (err instanceof MayaCliError) {

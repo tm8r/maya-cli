@@ -4,6 +4,7 @@ import {
   buildExecCommand,
   buildPingCommand,
   classifyErrorReply,
+  isErrorReplyText,
   scanReply,
 } from "../src/protocol";
 import { sentinelReply } from "./fake-maya";
@@ -60,6 +61,23 @@ test("scanReply ignores a sentinel with corrupt payload", () => {
   assert.equal(scanReply("MAYACLI1:!!!notbase64"), null);
   const badJson = "MAYACLI1:" + Buffer.from("not json", "utf-8").toString("base64");
   assert.equal(scanReply(badJson), null);
+});
+
+test("scanReply skips a corrupt sentinel-like prefix and finds the real envelope", () => {
+  const env = { ok: true, result: "2", stdout: "", stderr: "", traceback: "", truncated: false };
+  const corrupt = "MAYACLI1:" + Buffer.from("not json", "utf-8").toString("base64");
+  assert.deepEqual(scanReply(`${corrupt}\n\0${sentinelReply(env)}`), env);
+});
+
+test("isErrorReplyText matches only known error shapes", () => {
+  assert.ok(isErrorReplyText("// Error: line 1: Cannot find procedure //\n\0"));
+  assert.ok(isErrorReplyText("Traceback (most recent call last):\n  ...\n\0"));
+  assert.ok(isErrorReplyText("NameError: name 'python' is not defined\n\0"));
+  // Warnings, echo chatter, and plain output must NOT arm the settle timer.
+  assert.ok(!isErrorReplyText("// Warning: something benign //\n\0"));
+  assert.ok(!isErrorReplyText('python("...");\n\0'));
+  assert.ok(!isErrorReplyText("some plain reply\n\0"));
+  assert.ok(!isErrorReplyText(""));
 });
 
 test("classifyErrorReply detects python-sourceType ports", () => {

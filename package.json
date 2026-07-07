@@ -17,9 +17,8 @@
   "scripts": {
     "build": "esbuild src/index.ts --bundle --platform=node --target=node18 --format=cjs --outfile=plugin/dist/maya-cli.cjs \"--banner:js=#!/usr/bin/env node\"",
     "typecheck": "tsc --noEmit",
-    "pretest": "tsc -p tsconfig.test.json",
-    "test": "node --test \"build/test/*.test.js\"",
-    "prepublishOnly": "npm run typecheck && npm run build && npm test"
+    "test": "tsc -p tsconfig.test.json && node --test \"build/test/*.test.js\"",
+    "verify": "npm run typecheck && npm run build && npm test"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

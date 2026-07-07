@@ -4,8 +4,8 @@ import { readCodeSource, runExec } from "./commands/exec";
 import { runPing } from "./commands/ping";
 import { runPorts } from "./commands/ports";
 import type { Lang } from "./protocol";
+import { VERSION } from "./version";
 
-const VERSION = "0.1.0";
 const DEFAULT_PORT = 50007;
 const DEFAULT_PORT_CANDIDATES = [50007, 4434, 4435, 7001];
 
@@ -69,7 +69,10 @@ function resolveTimeoutMs(flag: string | undefined, defaultSec: number): number 
   if (!Number.isFinite(sec) || sec < 0) {
     throw new MayaCliError(`Invalid timeout: ${flag}`, EXIT.USAGE);
   }
-  return Math.round(sec * 1000);
+  const ms = Math.round(sec * 1000);
+  // Only an explicit 0 means "wait forever" — a tiny positive value must not
+  // round down into the infinite-wait sentinel.
+  return sec > 0 && ms === 0 ? 1 : ms;
 }
 
 const COMMON_OPTIONS = {
@@ -186,7 +189,9 @@ main()
       if (err.guidance) process.stderr.write(err.guidance + "\n");
       process.exitCode = err.exitCode;
     } else {
+      // Not a usage problem — report as a generic failure, distinguishable
+      // from Maya-side errors by the "unexpected error" prefix.
       process.stderr.write(`maya-cli: unexpected error: ${(err as Error).stack ?? err}\n`);
-      process.exitCode = EXIT.USAGE;
+      process.exitCode = EXIT.EXEC_ERROR;
     }
   });
