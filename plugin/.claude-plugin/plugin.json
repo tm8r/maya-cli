@@ -1,0 +1,8 @@
+{
+  "name": "maya-cli",
+  "version": "0.1.0",
+  "description": "Execute MEL/Python in a running Autodesk Maya via commandPort",
+  "author": {
+    "name": "tm8r"
+  }
+}

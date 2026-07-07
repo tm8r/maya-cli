@@ -1,0 +1,13 @@
+{
+  "name": "maya-tools",
+  "owner": {
+    "name": "tm8r"
+  },
+  "plugins": [
+    {
+      "name": "maya-cli",
+      "source": "./plugin",
+      "description": "Execute MEL/Python in a running Autodesk Maya via commandPort"
+    }
+  ]
+}

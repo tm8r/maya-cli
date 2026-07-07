@@ -1,0 +1,19 @@
+# dependencies
+node_modules/
+
+# test build output (the shippable bundle plugin/dist/ IS committed)
+build/
+
+# logs
+*.log
+npm-debug.log*
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# editors
+.idea/
+.vscode/
+*.swp
