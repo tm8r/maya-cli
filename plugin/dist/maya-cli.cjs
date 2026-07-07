@@ -546,7 +546,7 @@ async function runPorts(opts) {
 }
 
 // src/version.ts
-var VERSION = "0.1.0";
+var VERSION = "0.1.1";
 
 // src/index.ts
 var DEFAULT_PORT = 50007;
